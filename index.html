@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en" data-fabric="crimson">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0e0608" />
+    <link rel="icon" href="data:," />
+    <meta
+      name="description"
+      content="Boa Hancock — Material Study 01. Interactive 3D gold serpent jewel and silk study rendered with WebGPU."
+    />
+    <title>Boa Hancock — Material Study 01</title>
+  </head>
+  <body>
+    <canvas
+      id="stage-canvas"
+      class="stage-canvas"
+      aria-label="Interactive 3D gold serpent jewel resting on moving silk"
+      role="img"
+    ></canvas>
+
+    <div class="editorial-scrim" aria-hidden="true"></div>
+
+    <div class="ui-layer">
+      <header class="site-header">
+        <div class="brand">
+          <svg
+            class="brand-monogram"
+            viewBox="0 0 36 36"
+            width="30"
+            height="30"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M18 2L34 18L18 34L2 18Z"
+              stroke="currentColor"
+              stroke-width="0.9"
+            />
+            <path
+              d="M18 6.75L29.25 18L18 29.25L6.75 18Z"
+              stroke="currentColor"
+              stroke-width="0.55"
+              opacity="0.6"
+            />
+            <path
+              d="M21.4 11.4C19.6 9.8 14.8 10.3 14.4 13.7C14 17 21.8 17.6 21.6 21.9C21.4 25.3 16.5 26 14.5 24.4"
+              stroke="currentColor"
+              stroke-width="1.05"
+              stroke-linecap="round"
+            />
+            <path d="M18 0.5V3.5M18 32.5V35.5M0.5 18H3.5M32.5 18H35.5" stroke="currentColor" stroke-width="0.7" opacity="0.75" />
+            <circle cx="18" cy="18" r="1.2" fill="currentColor" />
+          </svg>
+          <span class="brand-wordmark">Boa Hancock</span>
+        </div>
+
+        <div class="telemetry" aria-live="polite" aria-label="Renderer status">
+          <span class="status-dot" id="status-dot" aria-hidden="true"></span>
+          <span class="telemetry-backend" id="backend-label">Initializing</span>
+          <span class="telemetry-sep" aria-hidden="true"></span>
+          <span class="telemetry-fps" id="fps-label">-- FPS</span>
+        </div>
+      </header>
+
+      <main class="hero-copy">
+        <p class="eyebrow">
+          <span class="eyebrow-rule" aria-hidden="true"></span>
+          <span>Material Study / 01</span>
+        </p>
+
+        <h1 class="hero-title">
+          <span class="title-line">Serpent</span>
+          <span class="title-line title-italic">Grace</span>
+        </h1>
+
+        <div class="hero-rule" aria-hidden="true"></div>
+
+        <p class="drag-hint">
+          <svg viewBox="0 0 28 10" width="24" height="9" fill="none" aria-hidden="true">
+            <path d="M5 1L1 5L5 9" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M2 5H26" stroke="currentColor" stroke-width="0.8" opacity="0.65" />
+            <path d="M23 1L27 5L23 9" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Drag across silk to shift light &amp; weave</span>
+        </p>
+      </main>
+
+      <footer class="control-bar">
+        <div class="swatch-group">
+          <div class="swatches" role="radiogroup" aria-label="Silk fabric color">
+            <button
+              type="button"
+              class="swatch swatch-crimson"
+              role="radio"
+              aria-checked="true"
+              aria-label="Crimson silk"
+              data-material="crimson"
+              data-label="Crimson"
+              title="Crimson (1)"
+            ></button>
+            <button
+              type="button"
+              class="swatch swatch-midnight"
+              role="radio"
+              aria-checked="false"
+              aria-label="Midnight silk"
+              data-material="midnight"
+              data-label="Midnight"
+              title="Midnight (2)"
+            ></button>
+            <button
+              type="button"
+              class="swatch swatch-jade"
+              role="radio"
+              aria-checked="false"
+              aria-label="Jade silk"
+              data-material="jade"
+              data-label="Jade"
+              title="Jade (3)"
+            ></button>
+          </div>
+          <span class="swatch-divider" aria-hidden="true"></span>
+          <span class="swatch-name" id="material-label">Crimson</span>
+        </div>
+
+        <div class="action-group">
+          <button
+            type="button"
+            class="icon-btn"
+            id="toggle-play"
+            aria-label="Pause motion"
+            aria-pressed="false"
+            title="Pause / Play (Space)"
+          >
+            <svg class="icon-pause" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+              <path d="M7.25 4.75V15.25M12.75 4.75V15.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+            </svg>
+            <svg class="icon-play" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+              <path d="M6.75 4.5L15.25 10L6.75 15.5V4.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="icon-btn"
+            id="toggle-fullscreen"
+            aria-label="Enter fullscreen"
+            aria-pressed="false"
+            title="Fullscreen (F)"
+          >
+            <svg class="icon-expand" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+              <path
+                d="M4 8V4H8M12 4H16V8M16 12V16H12M8 16H4V12"
+                stroke="currentColor"
+                stroke-width="1.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <svg class="icon-collapse" viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+              <path
+                d="M8 4V8H4M16 8H12V4M12 16V12H16M4 12H8V16"
+                stroke="currentColor"
+                stroke-width="1.25"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </div>
+
+    <div class="error-overlay" id="error-overlay" role="alert" hidden>
+      <div class="error-inner">
+        <p class="eyebrow">
+          <span class="eyebrow-rule" aria-hidden="true"></span>
+          <span>Renderer Unavailable</span>
+        </p>
+        <h2 class="error-title">Unable to display study</h2>
+        <p class="error-message" id="error-message"></p>
+        <button type="button" class="error-retry" id="error-retry">Reload</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
