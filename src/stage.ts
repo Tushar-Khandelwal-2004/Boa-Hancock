@@ -153,8 +153,10 @@ export function createStage(scene: THREE.Scene) {
     const geo = new THREE.PlaneGeometry(w, h, sx, sy);
     return { mesh: new THREE.Mesh(geo, mat), geo, base: new Float32Array((geo.attributes.position as THREE.BufferAttribute).array) };
   };
-  const backCloth = makeCloth(24, 18, 116, 86, silkBackMat); backCloth.mesh.position.set(0, 0, -1.55); scene.add(backCloth.mesh);
-  const sashGroup = new THREE.Group(); sashGroup.position.set(0, -0.14, -0.92); sashGroup.rotation.z = -0.32;
+  // Max |z| displacement in updateCloth is 0.26+0.1+0.14+(0.075+0.14+0.08) = 0.795 per layer;
+  // 1.7 separation (-1.9 vs -3.6) clears worst-case 2 * 0.795 = 1.59 so backCloth never clips sash.
+  const backCloth = makeCloth(24, 18, 116, 86, silkBackMat); backCloth.mesh.position.set(0, 0, -3.6); scene.add(backCloth.mesh);
+  const sashGroup = new THREE.Group(); sashGroup.position.set(0, -0.14, -1.9); sashGroup.rotation.z = -0.32;
   const sash = makeCloth(20, 2.55, 160, 24, silkFrontMat);
   const trimTop = makeCloth(20, 0.22, 160, 2, embMat), trimBot = makeCloth(20, 0.22, 160, 2, embMat);
   trimTop.mesh.position.set(0, 1.165, 0.022); trimBot.mesh.position.set(0, -1.165, 0.022);
