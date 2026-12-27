@@ -13,6 +13,7 @@ interface StudyViewer {
   resize(): void;
   render(): void;
   zoomBy(factor: number): void;
+  frameFace(): void;
   resetView(): void;
   getZoomBounds(): { zoom: number; min: number; max: number };
   dispose(): void;
@@ -29,10 +30,16 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function createLineIcon(pathD: string): SVGSVGElement {
+function createLineIcon(
+  pathD: string,
+  className = 'mode-icon',
+  strokeWidth = '1.1',
+): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('class', 'mode-icon');
+  if (className) {
+    svg.setAttribute('class', className);
+  }
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('width', '12');
   svg.setAttribute('height', '12');
@@ -42,7 +49,7 @@ function createLineIcon(pathD: string): SVGSVGElement {
   const path = document.createElementNS(ns, 'path');
   path.setAttribute('d', pathD);
   path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '1.1');
+  path.setAttribute('stroke-width', strokeWidth);
   path.setAttribute('stroke-linecap', 'round');
   path.setAttribute('stroke-linejoin', 'round');
   svg.appendChild(path);
@@ -148,6 +155,7 @@ if (!import.meta.env.DEV) {
   const zoomInBtn = document.getElementById('zoom-in') as HTMLButtonElement | null;
   const zoomOutBtn = document.getElementById('zoom-out') as HTMLButtonElement | null;
   const zoomResetBtn = document.getElementById('zoom-reset') as HTMLButtonElement | null;
+  let frameFaceBtn: HTMLButtonElement | null = null;
   const stageMeta = document.getElementById('stage-meta');
   const stageMetaText = document.getElementById('stage-meta-text');
   const ambientLayer = document.getElementById('ambient-layer');
@@ -181,6 +189,7 @@ if (!import.meta.env.DEV) {
   let viewer: StudyViewer | null = null;
   let viewerLoading = false;
   let viewerFailed = false;
+  let pendingPortraitFrame = false;
   let viewerBackend = '3D';
   let disposeOnUnloadBound = false;
 
@@ -218,9 +227,16 @@ if (!import.meta.env.DEV) {
     }
     if (activeMode === 'emblem' || (activeMode === '3d' && !viewer)) {
       zoomControls.hidden = true;
+      if (frameFaceBtn) {
+        frameFaceBtn.hidden = true;
+      }
       return;
     }
     zoomControls.hidden = false;
+
+    if (frameFaceBtn) {
+      frameFaceBtn.hidden = !(activeMode === '3d' && viewer);
+    }
 
     if (activeMode === '3d' && viewer) {
       const { zoom, min, max } = viewer.getZoomBounds();
@@ -415,9 +431,19 @@ if (!import.meta.env.DEV) {
     rimBackRight.position.set(2.8, 1.0, -3.4);
     scene.add(rimBackRight);
 
-    // Center model Box3 at world origin inside pivot so yaw rotation turns character in place
+    // Center model Box3 at world origin inside pivot so yaw rotation turns character in place.
+    // Use Head_Face horizontal center when present so a long cape does not swing the face off-center.
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
+    const headObj = modelRoot.getObjectByName('Head_Face');
+    if (headObj) {
+      const headBounds = new THREE.Box3().setFromObject(headObj);
+      if (!headBounds.isEmpty()) {
+        const headCenter = headBounds.getCenter(new THREE.Vector3());
+        center.x = headCenter.x;
+        center.z = headCenter.z;
+      }
+    }
     modelRoot.position.sub(center);
 
     const pivot = new THREE.Group();
@@ -455,7 +481,7 @@ if (!import.meta.env.DEV) {
     const FOV_DEG = 34;
     const vFov = (FOV_DEG * Math.PI) / 180;
     const MIN_ZOOM = 0.65;
-    const MAX_ZOOM = 3.2;
+    const MAX_ZOOM = 5.2;
     const MIN_ELEV = -0.34;
     const MAX_ELEV = 0.55;
     const MAX_TARGET_Y = Math.max(0.05, size.y * 0.5);
@@ -533,6 +559,15 @@ if (!import.meta.env.DEV) {
 
     const zoomBy = (factor: number): void => {
       zoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
+      scheduleRender();
+      syncZoomButtons();
+    };
+
+    const frameFace = (): void => {
+      yaw = 0;
+      elevation = 0;
+      targetY = clamp(size.y * 0.405, MIN_TARGET_Y, MAX_TARGET_Y);
+      zoom = clamp(4.4, MIN_ZOOM, MAX_ZOOM);
       scheduleRender();
       syncZoomButtons();
     };
@@ -706,6 +741,7 @@ if (!import.meta.env.DEV) {
         resize,
         render: scheduleRender,
         zoomBy,
+        frameFace,
         resetView,
         getZoomBounds: () => ({ zoom, min: MIN_ZOOM, max: MAX_ZOOM }),
         dispose,
@@ -713,9 +749,15 @@ if (!import.meta.env.DEV) {
     };
   }
 
-  const showStudyMode = async (forceRetry = false): Promise<void> => {
+  const showStudyMode = async (forceRetry = false, framePortrait = false): Promise<void> => {
     if (!studyStage || !studyCanvas) {
       return;
+    }
+
+    if (framePortrait) {
+      pendingPortraitFrame = true;
+    } else if (!forceRetry) {
+      pendingPortraitFrame = false;
     }
 
     activeMode = '3d';
@@ -729,7 +771,12 @@ if (!import.meta.env.DEV) {
       setStudyNotice(null);
       setMeta('blockout', `3D blockout · ${viewerBackend}`);
       viewer.resize();
-      viewer.render();
+      if (pendingPortraitFrame) {
+        pendingPortraitFrame = false;
+        viewer.frameFace();
+      } else {
+        viewer.render();
+      }
       syncZoomButtons();
       return;
     }
@@ -769,7 +816,12 @@ if (!import.meta.env.DEV) {
         setStudyNotice(null);
         setMeta('blockout', `3D blockout · ${viewerBackend}`);
         viewer.resize();
-        viewer.render();
+        if (pendingPortraitFrame) {
+          pendingPortraitFrame = false;
+          viewer.frameFace();
+        } else {
+          viewer.render();
+        }
         syncZoomButtons();
       }
     } catch (err) {
@@ -902,6 +954,31 @@ if (!import.meta.env.DEV) {
     stillViewport.addEventListener('lostpointercapture', endImgPan);
   }
 
+  if (zoomControls) {
+    frameFaceBtn = document.createElement('button');
+    frameFaceBtn.type = 'button';
+    frameFaceBtn.className = 'zoom-btn';
+    frameFaceBtn.hidden = true;
+    frameFaceBtn.setAttribute('aria-label', 'Frame face');
+    frameFaceBtn.title = 'Frame face';
+
+    frameFaceBtn.appendChild(
+      createLineIcon(
+        'M2.2 5V2.2H5M11 2.2H13.8V5M13.8 11V13.8H11M5 13.8H2.2V11M8 4.4C6.3 4.4 5.3 5.7 5.3 7.4C5.3 9.7 6.5 11.6 8 11.6C9.5 11.6 10.7 9.7 10.7 7.4C10.7 5.7 9.7 4.4 8 4.4Z',
+        '',
+        '1.15',
+      ),
+    );
+
+    frameFaceBtn.addEventListener('click', () => {
+      if (activeMode === '3d' && viewer) {
+        viewer.frameFace();
+      }
+    });
+
+    zoomControls.insertBefore(frameFaceBtn, zoomControls.firstChild);
+  }
+
   // Zoom button wiring (shared by concept image & 3D study)
   zoomInBtn?.addEventListener('click', () => {
     if (activeMode === '3d' && viewer) {
@@ -1023,6 +1100,13 @@ if (!import.meta.env.DEV) {
     modeControls.hidden = false;
   }
 
-  // Default to full-figure concept plate
-  showPlate('full');
+  const initialView = new URLSearchParams(window.location.search).get('view');
+  if (initialView === '3d') {
+    void showStudyMode(false);
+  } else if (initialView === 'portrait3d') {
+    void showStudyMode(false, true);
+  } else {
+    // Default to full-figure concept plate
+    showPlate('full');
+  }
 }

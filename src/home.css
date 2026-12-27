@@ -603,6 +603,10 @@ body {
   cursor: default;
 }
 
+.zoom-btn[hidden] {
+  display: none;
+}
+
 .icon-action:focus-visible,
 .mode-btn:focus-visible,
 .zoom-btn:focus-visible,
