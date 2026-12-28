@@ -189,6 +189,7 @@ if (!import.meta.env.DEV) {
   let viewer: StudyViewer | null = null;
   let viewerLoading = false;
   let viewerFailed = false;
+  let lastViewerError: string | null = null;
   let pendingPortraitFrame = false;
   let viewerBackend = '3D';
   let disposeOnUnloadBound = false;
@@ -336,7 +337,10 @@ if (!import.meta.env.DEV) {
     syncZoomButtons();
   };
 
-  async function createStudyViewer(canvas: HTMLCanvasElement): Promise<{
+  async function createStudyViewer(
+    canvas: HTMLCanvasElement,
+    onContextLost?: (api: string) => void,
+  ): Promise<{
     instance: StudyViewer;
     backendLabel: string;
   }> {
@@ -356,398 +360,475 @@ if (!import.meta.env.DEV) {
       throw new Error('Expected a binary GLB model at /private/character.glb.');
     }
 
-    const [THREE, { GLTFLoader }, { RoomEnvironment }] = await Promise.all([
+    const [THREE, { GLTFLoader }, { RoomEnvironment }, { applyPortraitMaterials, disposeSceneResources }] = await Promise.all([
       import('three/webgpu'),
       import('three/addons/loaders/GLTFLoader.js'),
       import('three/addons/environments/RoomEnvironment.js'),
+      import('./portraitMaterials'),
     ]);
 
     const gltf = await new GLTFLoader().parseAsync(buffer, '/private/');
     const modelRoot = gltf.scene;
-    modelRoot.updateMatrixWorld(true);
 
-    const bounds = new THREE.Box3().setFromObject(modelRoot);
-    if (bounds.isEmpty()) {
-      throw new Error('Loaded GLB contains no visible geometry.');
-    }
+    let renderer: InstanceType<typeof THREE.WebGPURenderer> | null = null;
+    let scene: InstanceType<typeof THREE.Scene> | null = null;
+    const lights: Array<
+      | InstanceType<typeof THREE.HemisphereLight>
+      | InstanceType<typeof THREE.DirectionalLight>
+    > = [];
+    let envRT: ReturnType<InstanceType<typeof THREE.PMREMGenerator>['fromScene']> | null = null;
+    let discGeo: InstanceType<typeof THREE.CircleGeometry> | null = null;
+    let discMat: InstanceType<typeof THREE.MeshBasicMaterial> | null = null;
+    let ringGeo: InstanceType<typeof THREE.RingGeometry> | null = null;
+    let ringMat: InstanceType<typeof THREE.MeshBasicMaterial> | null = null;
 
-    const createRenderer = (forceWebGL: boolean) =>
-      new THREE.WebGPURenderer({
-        canvas,
-        antialias: true,
-        alpha: true,
-        powerPreference: 'high-performance',
-        forceWebGL,
-      });
-
-    let renderer = createRenderer(false);
     try {
-      await renderer.init();
-    } catch {
+      applyPortraitMaterials(THREE, modelRoot);
+      modelRoot.updateMatrixWorld(true);
+
+      const bounds = new THREE.Box3().setFromObject(modelRoot);
+      if (bounds.isEmpty()) {
+        throw new Error('Loaded GLB contains no visible geometry.');
+      }
+
+      const createRenderer = (forceWebGL: boolean) =>
+        new THREE.WebGPURenderer({
+          canvas,
+          antialias: true,
+          alpha: true,
+          powerPreference: 'high-performance',
+          forceWebGL,
+        });
+
+      renderer = createRenderer(false);
       try {
-        await renderer.dispose();
+        await renderer.init();
       } catch {
-        // Ignore cleanup errors on failed init
-      }
-      renderer = createRenderer(true);
-      await renderer.init();
-    }
-
-    const isWebGPU = renderer.backend instanceof THREE.WebGPUBackend;
-    const backendLabel = isWebGPU ? 'WebGPU' : 'WebGL2';
-
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.73;
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.setClearColor(0x000000, 0);
-
-    const scene = new THREE.Scene();
-    scene.environmentIntensity = 0.19;
-
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
-
-    // Soft studio lighting: warm key, cool fill, warm gold rim + subtle back fill
-    const hemi = new THREE.HemisphereLight(0xdcebf0, 0x16242a, 0.32);
-    scene.add(hemi);
-
-    const keyLight = new THREE.DirectionalLight(0xffe6c0, 2.35);
-    keyLight.position.set(3.2, 2.5, 4.2);
-    scene.add(keyLight);
-
-    const fillLight = new THREE.DirectionalLight(0x9bc0cc, 0.52);
-    fillLight.position.set(-3.4, 1.3, 2.8);
-    scene.add(fillLight);
-
-    const rimLight = new THREE.DirectionalLight(0xf3d499, 1.65);
-    rimLight.position.set(-2.2, 2.3, -3.9);
-    scene.add(rimLight);
-
-    const rimBackRight = new THREE.DirectionalLight(0x88b4c2, 0.55);
-    rimBackRight.position.set(2.8, 1.0, -3.4);
-    scene.add(rimBackRight);
-
-    // Center model Box3 at world origin inside pivot so yaw rotation turns character in place.
-    // Use Head_Face horizontal center when present so a long cape does not swing the face off-center.
-    const size = bounds.getSize(new THREE.Vector3());
-    const center = bounds.getCenter(new THREE.Vector3());
-    const headObj = modelRoot.getObjectByName('Head_Face');
-    if (headObj) {
-      const headBounds = new THREE.Box3().setFromObject(headObj);
-      if (!headBounds.isEmpty()) {
-        const headCenter = headBounds.getCenter(new THREE.Vector3());
-        center.x = headCenter.x;
-        center.z = headCenter.z;
-      }
-    }
-    modelRoot.position.sub(center);
-
-    const pivot = new THREE.Group();
-    pivot.add(modelRoot);
-    scene.add(pivot);
-
-    // Subtle studio floor shadow disc & thin gold turntable ring
-    const floorRadius = Math.max(size.x, size.z, 0.4) * 0.72;
-    const floorY = -size.y * 0.5 - Math.max(0.002, size.y * 0.002);
-
-    const discGeo = new THREE.CircleGeometry(floorRadius * 1.15, 48);
-    discGeo.rotateX(-Math.PI / 2);
-    const discMat = new THREE.MeshBasicMaterial({
-      color: 0x020709,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
-    });
-    const disc = new THREE.Mesh(discGeo, discMat);
-    disc.position.y = floorY;
-    scene.add(disc);
-
-    const ringGeo = new THREE.RingGeometry(floorRadius * 0.96, floorRadius, 64);
-    ringGeo.rotateX(-Math.PI / 2);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xc9a962,
-      transparent: true,
-      opacity: 0.12,
-      depthWrite: false,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = floorY + 0.001;
-    scene.add(ring);
-
-    const FOV_DEG = 34;
-    const vFov = (FOV_DEG * Math.PI) / 180;
-    const MIN_ZOOM = 0.65;
-    const MAX_ZOOM = 5.2;
-    const MIN_ELEV = -0.34;
-    const MAX_ELEV = 0.55;
-    const MAX_TARGET_Y = Math.max(0.05, size.y * 0.5);
-    const MIN_TARGET_Y = -MAX_TARGET_Y;
-
-    const camera = new THREE.PerspectiveCamera(FOV_DEG, 1, 0.05, 50);
-
-    let disposed = false;
-    let rafId = 0;
-    let baseDistance = 3;
-    let zoom = 1;
-    let yaw = 0;
-    let elevation = 0; // eye level
-    let targetY = 0;
-
-    const activePointers = new Map<number, { x: number; y: number; mode: 'orbit' | 'pan' }>();
-    let lastPinchDist = 0;
-
-    const updateCamera = (): void => {
-      const distance = baseDistance / zoom;
-      const cosE = Math.cos(elevation);
-      camera.position.set(0, targetY + Math.sin(elevation) * distance, cosE * distance);
-      camera.lookAt(0, targetY, 0);
-      pivot.rotation.y = yaw;
-    };
-
-    const renderNow = (): void => {
-      if (disposed) {
-        return;
-      }
-      updateCamera();
-      renderer.render(scene, camera);
-    };
-
-    const scheduleRender = (): void => {
-      if (disposed || rafId !== 0) {
-        return;
-      }
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        renderNow();
-      });
-    };
-
-    const resize = (): void => {
-      if (disposed) {
-        return;
-      }
-      const rect = canvas.getBoundingClientRect();
-      const width = Math.max(1, Math.round(rect.width));
-      const height = Math.max(1, Math.round(rect.height));
-      const aspect = width / height;
-      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-
-      renderer.setPixelRatio(dpr);
-      renderer.setSize(width, height, false);
-
-      camera.aspect = aspect;
-
-      // Fit full Box3 cleanly in both portrait and landscape viewports
-      const pad = aspect < 0.85 ? 1.24 : 1.18;
-      const halfY = Math.max(size.y * 0.5, 0.001) * pad;
-      const halfSpan = Math.max(size.x, size.z, 0.001) * 0.5 * pad;
-      const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
-
-      const distV = halfY / Math.tan(vFov * 0.5);
-      const distH = halfSpan / Math.tan(hFov * 0.5);
-      baseDistance = Math.max(distV, distH) + size.z * 0.35;
-
-      camera.near = Math.max(0.01, baseDistance * 0.02);
-      camera.far = Math.max(20, baseDistance * 12);
-      camera.updateProjectionMatrix();
-      scheduleRender();
-    };
-
-    const zoomBy = (factor: number): void => {
-      zoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
-      scheduleRender();
-      syncZoomButtons();
-    };
-
-    const frameFace = (): void => {
-      yaw = 0;
-      elevation = 0;
-      targetY = clamp(size.y * 0.405, MIN_TARGET_Y, MAX_TARGET_Y);
-      zoom = clamp(4.4, MIN_ZOOM, MAX_ZOOM);
-      scheduleRender();
-      syncZoomButtons();
-    };
-
-    const resetView = (): void => {
-      yaw = 0;
-      elevation = 0;
-      targetY = 0;
-      zoom = 1;
-      scheduleRender();
-      syncZoomButtons();
-    };
-
-    const getPointerDistance = (): number => {
-      const pts = Array.from(activePointers.values());
-      if (pts.length < 2) {
-        return 0;
-      }
-      return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-    };
-
-    const onPointerDown = (e: PointerEvent): void => {
-      const isRightButton = e.button === 2;
-      const isLeftButton = e.button === 0;
-      if (e.pointerType === 'mouse' && !isLeftButton && !isRightButton) {
-        return;
-      }
-      const mode: 'orbit' | 'pan' = isRightButton || e.shiftKey ? 'pan' : 'orbit';
-      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture is unavailable
-      }
-      if (activePointers.size === 2) {
-        lastPinchDist = getPointerDistance();
-      }
-      canvas.classList.add('is-dragging');
-    };
-
-    const onPointerMove = (e: PointerEvent): void => {
-      const prev = activePointers.get(e.pointerId);
-      if (!prev) {
-        return;
-      }
-      const dx = e.clientX - prev.x;
-      const dy = e.clientY - prev.y;
-      prev.x = e.clientX;
-      prev.y = e.clientY;
-
-      if (activePointers.size === 1) {
-        if (prev.mode === 'pan' || e.shiftKey) {
-          // Vertical pan moves look target and camera together along world Y
-          const distance = baseDistance / zoom;
-          const viewHeight = Math.max(1, canvas.clientHeight);
-          const worldPerPx = (2 * distance * Math.tan(vFov * 0.5)) / viewHeight;
-          targetY = clamp(targetY + dy * worldPerPx, MIN_TARGET_Y, MAX_TARGET_Y);
-        } else {
-          // Horizontal drag turns the character; vertical drag gently shifts eye elevation
-          yaw += dx * 0.0085;
-          elevation = clamp(elevation + dy * 0.0055, MIN_ELEV, MAX_ELEV);
-        }
-        scheduleRender();
-      } else if (activePointers.size >= 2) {
-        const dist = getPointerDistance();
-        if (lastPinchDist > 1 && dist > 1) {
-          zoom = clamp(zoom * (dist / lastPinchDist), MIN_ZOOM, MAX_ZOOM);
-          scheduleRender();
-          syncZoomButtons();
-        }
-        lastPinchDist = dist;
-      }
-    };
-
-    const onPointerEnd = (e: PointerEvent): void => {
-      activePointers.delete(e.pointerId);
-      if (activePointers.size < 2) {
-        lastPinchDist = 0;
-      }
-      if (activePointers.size === 0) {
-        canvas.classList.remove('is-dragging');
-      }
-      if (canvas.hasPointerCapture(e.pointerId)) {
         try {
-          canvas.releasePointerCapture(e.pointerId);
+          await renderer.dispose();
         } catch {
-          // Ignore if already released
+          // Ignore cleanup errors on failed init
+        }
+        renderer = null;
+        renderer = createRenderer(true);
+        await renderer.init();
+      }
+
+      const isWebGPU = renderer.backend instanceof THREE.WebGPUBackend;
+      const backendLabel = isWebGPU ? 'WebGPU' : 'WebGL2';
+
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.73;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.setClearColor(0x000000, 0);
+
+      scene = new THREE.Scene();
+      const activeScene = scene;
+      activeScene.environmentIntensity = 0.19;
+
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      try {
+        envRT = pmrem.fromScene(roomEnv, 0.04);
+      } finally {
+        roomEnv.dispose();
+        pmrem.dispose();
+      }
+      activeScene.environment = envRT.texture;
+
+      // Soft studio lighting: lateral warm key for asymmetric falloff, warm peach bounce wrap,
+      // restrained cool fill, and warm gold / cool slate rim separation.
+      const hemi = new THREE.HemisphereLight(0xebeef2, 0x6e4f3e, 0.44);
+      activeScene.add(hemi);
+      lights.push(hemi);
+
+      const keyLight = new THREE.DirectionalLight(0xffe8cb, 2.18);
+      keyLight.position.set(3.8, 2.35, 3.3);
+      activeScene.add(keyLight);
+      lights.push(keyLight);
+
+      const fillLight = new THREE.DirectionalLight(0xb2cad4, 0.34);
+      fillLight.position.set(-3.8, 1.1, 2.4);
+      activeScene.add(fillLight);
+      lights.push(fillLight);
+
+      const bounceLight = new THREE.DirectionalLight(0xffcfb0, 0.48);
+      bounceLight.position.set(-1.6, -2.1, 3.2);
+      activeScene.add(bounceLight);
+      lights.push(bounceLight);
+
+      const rimLight = new THREE.DirectionalLight(0xf2d4a2, 1.45);
+      rimLight.position.set(-2.2, 2.3, -3.9);
+      activeScene.add(rimLight);
+      lights.push(rimLight);
+
+      const rimBackRight = new THREE.DirectionalLight(0x94bac7, 0.48);
+      rimBackRight.position.set(2.8, 1.0, -3.4);
+      activeScene.add(rimBackRight);
+      lights.push(rimBackRight);
+
+      // Center model Box3 at world origin inside pivot so yaw rotation turns character in place.
+      // Use Head_Face horizontal center when present so a long cape does not swing the face off-center.
+      const size = bounds.getSize(new THREE.Vector3());
+      const center = bounds.getCenter(new THREE.Vector3());
+      const headObj = modelRoot.getObjectByName('Head_Face');
+      if (headObj) {
+        const headBounds = new THREE.Box3().setFromObject(headObj);
+        if (!headBounds.isEmpty()) {
+          const headCenter = headBounds.getCenter(new THREE.Vector3());
+          center.x = headCenter.x;
+          center.z = headCenter.z;
         }
       }
-    };
+      modelRoot.position.sub(center);
 
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault();
-      zoomBy(Math.exp(-e.deltaY * 0.0012));
-    };
+      const pivot = new THREE.Group();
+      pivot.add(modelRoot);
+      activeScene.add(pivot);
 
-    const onDblClick = (): void => {
-      resetView();
-    };
+      // Subtle studio floor shadow disc & thin gold turntable ring
+      const floorRadius = Math.max(size.x, size.z, 0.4) * 0.72;
+      const floorY = -size.y * 0.5 - Math.max(0.002, size.y * 0.002);
 
-    const onContextMenu = (e: MouseEvent): void => {
-      e.preventDefault();
-    };
+      discGeo = new THREE.CircleGeometry(floorRadius * 1.15, 48);
+      discGeo.rotateX(-Math.PI / 2);
+      discMat = new THREE.MeshBasicMaterial({
+        color: 0x020709,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+      });
+      const disc = new THREE.Mesh(discGeo, discMat);
+      disc.position.y = floorY;
+      activeScene.add(disc);
 
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerEnd);
-    canvas.addEventListener('pointercancel', onPointerEnd);
-    canvas.addEventListener('lostpointercapture', onPointerEnd);
-    canvas.addEventListener('wheel', onWheel, { passive: false });
-    canvas.addEventListener('dblclick', onDblClick);
-    canvas.addEventListener('contextmenu', onContextMenu);
+      ringGeo = new THREE.RingGeometry(floorRadius * 0.96, floorRadius, 64);
+      ringGeo.rotateX(-Math.PI / 2);
+      ringMat = new THREE.MeshBasicMaterial({
+        color: 0xc9a962,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.y = floorY + 0.001;
+      activeScene.add(ring);
 
-    renderer.onDeviceLost = (info) => {
-      if (disposed) {
-        return;
-      }
-      setMeta('blockout', '3D blockout · Context lost');
-      setStudyNotice(`Graphics context lost (${info.api}).`, true);
-    };
+      const FOV_DEG = 34;
+      const vFov = (FOV_DEG * Math.PI) / 180;
+      const MIN_ZOOM = 0.65;
+      const MAX_ZOOM = 5.2;
+      const MIN_ELEV = -0.34;
+      const MAX_ELEV = 0.55;
+      const MAX_TARGET_Y = Math.max(0.05, size.y * 0.5);
+      const MIN_TARGET_Y = -MAX_TARGET_Y;
 
-    const resizeObserver = new ResizeObserver(() => {
-      if (activeMode === '3d') {
-        resize();
-      }
-    });
-    resizeObserver.observe(canvas);
+      const camera = new THREE.PerspectiveCamera(FOV_DEG, 1, 0.05, 50);
 
-    resize();
-    renderNow();
+      let disposed = false;
+      let rafId = 0;
+      let baseDistance = 3;
+      let zoom = 1;
+      let yaw = 0;
+      let elevation = 0; // eye level
+      let targetY = 0;
 
-    const dispose = (): void => {
-      if (disposed) {
-        return;
-      }
-      disposed = true;
-      if (rafId !== 0) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      resizeObserver.disconnect();
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerEnd);
-      canvas.removeEventListener('pointercancel', onPointerEnd);
-      canvas.removeEventListener('lostpointercapture', onPointerEnd);
-      canvas.removeEventListener('wheel', onWheel);
-      canvas.removeEventListener('dblclick', onDblClick);
-      canvas.removeEventListener('contextmenu', onContextMenu);
+      const activePointers = new Map<number, { x: number; y: number; mode: 'orbit' | 'pan' }>();
+      let lastPinchDist = 0;
 
-      modelRoot.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const mat of materials) {
-            mat.dispose();
+      const activeRenderer = renderer;
+      const activeEnvRT = envRT;
+      const activeDiscGeo = discGeo;
+      const activeDiscMat = discMat;
+      const activeRingGeo = ringGeo;
+      const activeRingMat = ringMat;
+
+      const updateCamera = (): void => {
+        const distance = baseDistance / zoom;
+        const cosE = Math.cos(elevation);
+        camera.position.set(0, targetY + Math.sin(elevation) * distance, cosE * distance);
+        camera.lookAt(0, targetY, 0);
+        pivot.rotation.y = yaw;
+      };
+
+      const renderNow = (): void => {
+        if (disposed) {
+          return;
+        }
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        updateCamera();
+        activeRenderer.render(activeScene, camera);
+      };
+
+      const scheduleRender = (): void => {
+        if (disposed || rafId !== 0) {
+          return;
+        }
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          renderNow();
+        });
+      };
+
+      const resize = (): void => {
+        if (disposed) {
+          return;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.max(1, Math.round(rect.width));
+        const height = Math.max(1, Math.round(rect.height));
+        const aspect = width / height;
+        const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+
+        activeRenderer.setPixelRatio(dpr);
+        activeRenderer.setSize(width, height, false);
+
+        camera.aspect = aspect;
+
+        // Fit full Box3 cleanly in both portrait and landscape viewports
+        const pad = aspect < 0.85 ? 1.24 : 1.18;
+        const halfY = Math.max(size.y * 0.5, 0.001) * pad;
+        const halfSpan = Math.max(size.x, size.z, 0.001) * 0.5 * pad;
+        const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
+
+        const distV = halfY / Math.tan(vFov * 0.5);
+        const distH = halfSpan / Math.tan(hFov * 0.5);
+        baseDistance = Math.max(distV, distH) + size.z * 0.35;
+
+        camera.near = Math.max(0.01, baseDistance * 0.02);
+        camera.far = Math.max(20, baseDistance * 12);
+        camera.updateProjectionMatrix();
+        scheduleRender();
+      };
+
+      const zoomBy = (factor: number): void => {
+        zoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
+        scheduleRender();
+        syncZoomButtons();
+      };
+
+      const frameFace = (): void => {
+        yaw = 0;
+        elevation = 0;
+        targetY = clamp(size.y * 0.405, MIN_TARGET_Y, MAX_TARGET_Y);
+        zoom = clamp(4.4, MIN_ZOOM, MAX_ZOOM);
+        scheduleRender();
+        syncZoomButtons();
+      };
+
+      const resetView = (): void => {
+        yaw = 0;
+        elevation = 0;
+        targetY = 0;
+        zoom = 1;
+        scheduleRender();
+        syncZoomButtons();
+      };
+
+      const getPointerDistance = (): number => {
+        const pts = Array.from(activePointers.values());
+        if (pts.length < 2) {
+          return 0;
+        }
+        return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      };
+
+      const onPointerDown = (e: PointerEvent): void => {
+        const isRightButton = e.button === 2;
+        const isLeftButton = e.button === 0;
+        if (e.pointerType === 'mouse' && !isLeftButton && !isRightButton) {
+          return;
+        }
+        const mode: 'orbit' | 'pan' = isRightButton || e.shiftKey ? 'pan' : 'orbit';
+        activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, mode });
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unavailable
+        }
+        if (activePointers.size === 2) {
+          lastPinchDist = getPointerDistance();
+        }
+        canvas.classList.add('is-dragging');
+      };
+
+      const onPointerMove = (e: PointerEvent): void => {
+        const prev = activePointers.get(e.pointerId);
+        if (!prev) {
+          return;
+        }
+        const dx = e.clientX - prev.x;
+        const dy = e.clientY - prev.y;
+        prev.x = e.clientX;
+        prev.y = e.clientY;
+
+        if (activePointers.size === 1) {
+          if (prev.mode === 'pan' || e.shiftKey) {
+            // Vertical pan moves look target and camera together along world Y
+            const distance = baseDistance / zoom;
+            const viewHeight = Math.max(1, canvas.clientHeight);
+            const worldPerPx = (2 * distance * Math.tan(vFov * 0.5)) / viewHeight;
+            targetY = clamp(targetY + dy * worldPerPx, MIN_TARGET_Y, MAX_TARGET_Y);
+          } else {
+            // Horizontal drag turns the character; vertical drag gently shifts eye elevation
+            yaw += dx * 0.0085;
+            elevation = clamp(elevation + dy * 0.0055, MIN_ELEV, MAX_ELEV);
+          }
+          scheduleRender();
+        } else if (activePointers.size >= 2) {
+          const dist = getPointerDistance();
+          if (lastPinchDist > 1 && dist > 1) {
+            zoom = clamp(zoom * (dist / lastPinchDist), MIN_ZOOM, MAX_ZOOM);
+            scheduleRender();
+            syncZoomButtons();
+          }
+          lastPinchDist = dist;
+        }
+      };
+
+      const onPointerEnd = (e: PointerEvent): void => {
+        activePointers.delete(e.pointerId);
+        if (activePointers.size < 2) {
+          lastPinchDist = 0;
+        }
+        if (activePointers.size === 0) {
+          canvas.classList.remove('is-dragging');
+        }
+        if (canvas.hasPointerCapture(e.pointerId)) {
+          try {
+            canvas.releasePointerCapture(e.pointerId);
+          } catch {
+            // Ignore if already released
           }
         }
-      });
-      discGeo.dispose();
-      discMat.dispose();
-      ringGeo.dispose();
-      ringMat.dispose();
-      envRT.dispose();
-      void renderer.dispose();
-    };
+      };
 
-    return {
-      backendLabel,
-      instance: {
-        resize,
-        render: scheduleRender,
-        zoomBy,
-        frameFace,
-        resetView,
-        getZoomBounds: () => ({ zoom, min: MIN_ZOOM, max: MAX_ZOOM }),
-        dispose,
-      },
-    };
+      const onWheel = (e: WheelEvent): void => {
+        e.preventDefault();
+        zoomBy(Math.exp(-e.deltaY * 0.0012));
+      };
+
+      const onDblClick = (): void => {
+        resetView();
+      };
+
+      const onContextMenu = (e: MouseEvent): void => {
+        e.preventDefault();
+      };
+
+      // Render initial frame before attaching listeners/observers so init failures do not leak them.
+      resize();
+      renderNow();
+
+      canvas.addEventListener('pointerdown', onPointerDown);
+      canvas.addEventListener('pointermove', onPointerMove);
+      canvas.addEventListener('pointerup', onPointerEnd);
+      canvas.addEventListener('pointercancel', onPointerEnd);
+      canvas.addEventListener('lostpointercapture', onPointerEnd);
+      canvas.addEventListener('wheel', onWheel, { passive: false });
+      canvas.addEventListener('dblclick', onDblClick);
+      canvas.addEventListener('contextmenu', onContextMenu);
+
+      activeRenderer.onDeviceLost = (info) => {
+        if (disposed) {
+          return;
+        }
+        onContextLost?.(info.api);
+      };
+
+      const resizeObserver = new ResizeObserver(() => {
+        if (activeMode === '3d') {
+          resize();
+        }
+      });
+      resizeObserver.observe(canvas);
+
+      const dispose = (): void => {
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        resizeObserver.disconnect();
+        canvas.removeEventListener('pointerdown', onPointerDown);
+        canvas.removeEventListener('pointermove', onPointerMove);
+        canvas.removeEventListener('pointerup', onPointerEnd);
+        canvas.removeEventListener('pointercancel', onPointerEnd);
+        canvas.removeEventListener('lostpointercapture', onPointerEnd);
+        canvas.removeEventListener('wheel', onWheel);
+        canvas.removeEventListener('dblclick', onDblClick);
+        canvas.removeEventListener('contextmenu', onContextMenu);
+
+        disposeSceneResources(THREE, modelRoot, [activeEnvRT.texture]);
+        activeScene.environment = null;
+        activeScene.clear();
+        for (const light of lights) {
+          light.dispose();
+        }
+        activeDiscGeo.dispose();
+        activeDiscMat.dispose();
+        activeRingGeo.dispose();
+        activeRingMat.dispose();
+        activeEnvRT.dispose();
+        void activeRenderer.dispose();
+      };
+
+      return {
+        backendLabel,
+        instance: {
+          resize,
+          render: scheduleRender,
+          zoomBy,
+          frameFace,
+          resetView,
+          getZoomBounds: () => ({ zoom, min: MIN_ZOOM, max: MAX_ZOOM }),
+          dispose,
+        },
+      };
+    } catch (err) {
+      disposeSceneResources(THREE, modelRoot, envRT ? [envRT.texture] : []);
+      if (scene) {
+        scene.environment = null;
+        scene.clear();
+      }
+      for (const light of lights) {
+        light.dispose();
+      }
+      discGeo?.dispose();
+      discMat?.dispose();
+      ringGeo?.dispose();
+      ringMat?.dispose();
+      envRT?.dispose();
+      if (renderer) {
+        try {
+          await renderer.dispose();
+        } catch {
+          // Ignore cleanup errors on failed init
+        }
+      }
+      throw err;
+    }
   }
+
+  const handleViewerContextLost = (api: string): void => {
+    if (viewer) {
+      viewer.dispose();
+      viewer = null;
+    }
+    viewerFailed = true;
+    lastViewerError = `Graphics context lost (${api}).`;
+    if (getCurrentMode() === '3d') {
+      setMeta('blockout', '3D blockout · Context lost');
+      setStudyNotice(lastViewerError, true);
+      syncZoomButtons();
+    }
+  };
 
   const showStudyMode = async (forceRetry = false, framePortrait = false): Promise<void> => {
     if (!studyStage || !studyCanvas) {
@@ -783,7 +864,10 @@ if (!import.meta.env.DEV) {
 
     if (viewerFailed && !forceRetry) {
       setMeta('blockout', '3D blockout · Unavailable');
-      setStudyNotice('Add /private/character.glb to preview the 3D blockout.', true);
+      setStudyNotice(
+        lastViewerError ?? 'Add /private/character.glb to preview the 3D blockout.',
+        true,
+      );
       syncZoomButtons();
       return;
     }
@@ -796,12 +880,13 @@ if (!import.meta.env.DEV) {
 
     viewerLoading = true;
     viewerFailed = false;
+    lastViewerError = null;
     setMeta('blockout', '3D blockout · Loading');
     setStudyNotice('Loading 3D blockout…', false);
     syncZoomButtons();
 
     try {
-      const created = await createStudyViewer(studyCanvas);
+      const created = await createStudyViewer(studyCanvas, handleViewerContextLost);
       viewer = created.instance;
       viewerBackend = created.backendLabel;
 
@@ -826,11 +911,12 @@ if (!import.meta.env.DEV) {
       }
     } catch (err) {
       viewerFailed = true;
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to load /private/character.glb.';
+      lastViewerError = message;
       if (getCurrentMode() === '3d') {
-        const message =
-          err instanceof Error
-            ? err.message
-            : 'Unable to load /private/character.glb.';
         setMeta('blockout', '3D blockout · Unavailable');
         setStudyNotice(message, true);
         syncZoomButtons();
