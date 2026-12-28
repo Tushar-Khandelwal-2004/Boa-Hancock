@@ -382,6 +382,18 @@ if (!import.meta.env.DEV) {
     let ringGeo: InstanceType<typeof THREE.RingGeometry> | null = null;
     let ringMat: InstanceType<typeof THREE.MeshBasicMaterial> | null = null;
 
+    const disposeLights = (): void => {
+      for (const light of lights) {
+        if (light instanceof THREE.DirectionalLight && light.castShadow) {
+          light.shadow.map?.dispose();
+          light.shadow.map = null;
+          light.shadow.mapPass?.dispose();
+          light.shadow.mapPass = null;
+        }
+        light.dispose();
+      }
+    };
+
     try {
       applyPortraitMaterials(THREE, modelRoot);
       modelRoot.updateMatrixWorld(true);
@@ -421,10 +433,13 @@ if (!import.meta.env.DEV) {
       renderer.toneMappingExposure = 0.73;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.setClearColor(0x000000, 0);
+      // Soft PCF shadows work across both WebGPU and WebGL2 fallback in three r188.
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
 
       scene = new THREE.Scene();
       const activeScene = scene;
-      activeScene.environmentIntensity = 0.19;
+      activeScene.environmentIntensity = 0.215;
 
       const pmrem = new THREE.PMREMGenerator(renderer);
       const roomEnv = new RoomEnvironment();
@@ -436,34 +451,37 @@ if (!import.meta.env.DEV) {
       }
       activeScene.environment = envRT.texture;
 
-      // Soft studio lighting: lateral warm key for asymmetric falloff, warm peach bounce wrap,
-      // restrained cool fill, and warm gold / cool slate rim separation.
-      const hemi = new THREE.HemisphereLight(0xebeef2, 0x6e4f3e, 0.44);
+      // Sculpted studio lighting: balanced natural-warm key from viewer right with a single
+      // controlled soft shadow, soft warm shadow fill and lifted chin bounce on viewer left,
+      // moderate ambient wrap, and cool slate rims lifted for hair crown/edge separation.
+      const hemi = new THREE.HemisphereLight(0xe6ebf0, 0x7c5443, 0.38);
       activeScene.add(hemi);
       lights.push(hemi);
 
-      const keyLight = new THREE.DirectionalLight(0xffe8cb, 2.18);
-      keyLight.position.set(3.8, 2.35, 3.3);
+      const keyLightDir = new THREE.Vector3(3.95, 2.55, 3.05).normalize();
+      const keyLight = new THREE.DirectionalLight(0xfff0df, 2.42);
+      keyLight.castShadow = true;
       activeScene.add(keyLight);
+      activeScene.add(keyLight.target);
       lights.push(keyLight);
 
-      const fillLight = new THREE.DirectionalLight(0xb2cad4, 0.34);
-      fillLight.position.set(-3.8, 1.1, 2.4);
+      const fillLight = new THREE.DirectionalLight(0xe0c4b6, 0.38);
+      fillLight.position.set(-3.95, 0.95, 2.15);
       activeScene.add(fillLight);
       lights.push(fillLight);
 
-      const bounceLight = new THREE.DirectionalLight(0xffcfb0, 0.48);
-      bounceLight.position.set(-1.6, -2.1, 3.2);
+      const bounceLight = new THREE.DirectionalLight(0xf4c8ae, 0.34);
+      bounceLight.position.set(-1.95, -2.25, 2.55);
       activeScene.add(bounceLight);
       lights.push(bounceLight);
 
-      const rimLight = new THREE.DirectionalLight(0xf2d4a2, 1.45);
-      rimLight.position.set(-2.2, 2.3, -3.9);
+      const rimLight = new THREE.DirectionalLight(0xc8daec, 1.12);
+      rimLight.position.set(-2.3, 2.65, -3.55);
       activeScene.add(rimLight);
       lights.push(rimLight);
 
-      const rimBackRight = new THREE.DirectionalLight(0x94bac7, 0.48);
-      rimBackRight.position.set(2.8, 1.0, -3.4);
+      const rimBackRight = new THREE.DirectionalLight(0xb2cfe2, 0.82);
+      rimBackRight.position.set(2.65, 1.9, -3.25);
       activeScene.add(rimBackRight);
       lights.push(rimBackRight);
 
@@ -472,15 +490,102 @@ if (!import.meta.env.DEV) {
       const size = bounds.getSize(new THREE.Vector3());
       const center = bounds.getCenter(new THREE.Vector3());
       const headObj = modelRoot.getObjectByName('Head_Face');
+      let headCenterY = size.y * 0.405;
       if (headObj) {
         const headBounds = new THREE.Box3().setFromObject(headObj);
         if (!headBounds.isEmpty()) {
           const headCenter = headBounds.getCenter(new THREE.Vector3());
           center.x = headCenter.x;
           center.z = headCenter.z;
+          headCenterY = headCenter.y - center.y;
         }
       }
       modelRoot.position.sub(center);
+
+      // Enable soft portrait shadows only on opaque or alpha-tested meshes (skip cornea & pure transparent).
+      modelRoot.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) {
+          return;
+        }
+        const matList = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const shadowEligible = matList.some(
+          (mat) =>
+            mat &&
+            mat.name !== 'Mat_Eye_Cornea_Ref' &&
+            !(mat.transparent && mat.alphaTest <= 0),
+        );
+        obj.castShadow = shadowEligible;
+        obj.receiveShadow = shadowEligible;
+      });
+
+      // Fit keyLight orthographic shadow camera tightly to the full body across all yaw angles
+      // while centering its look target on the head region for portrait depth.
+      const minX = bounds.min.x - center.x;
+      const maxX = bounds.max.x - center.x;
+      const minY = bounds.min.y - center.y;
+      const maxY = bounds.max.y - center.y;
+      const minZ = bounds.min.z - center.z;
+      const maxZ = bounds.max.z - center.z;
+      const shadowTargetY = clamp(headCenterY, minY, maxY);
+      const maxHorizRadius = Math.max(
+        size.x * 0.5,
+        size.z * 0.5,
+        0.01,
+        Math.hypot(minX, minZ),
+        Math.hypot(maxX, minZ),
+        Math.hypot(minX, maxZ),
+        Math.hypot(maxX, maxZ),
+      );
+
+      const cosTilt = Math.max(0.001, Math.hypot(keyLightDir.x, keyLightDir.z));
+      const sinTilt = keyLightDir.y;
+      const headToTop = Math.max(0, maxY - shadowTargetY);
+      const headToBottom = Math.max(0, shadowTargetY - minY);
+      const padX = Math.max(size.y * 0.04, 0.02);
+      const padY = Math.max(size.y * 0.05, 0.02);
+      const depthPad = Math.max(size.y * 0.12, 0.05);
+
+      const halfW = maxHorizRadius + padX;
+      const projTop = headToTop * cosTilt + maxHorizRadius * Math.abs(sinTilt) + padY;
+      const projBottom = headToBottom * cosTilt + maxHorizRadius * Math.abs(sinTilt) + padY;
+      const maxFwd =
+        Math.max(headToTop * Math.max(0, sinTilt), headToBottom * Math.max(0, -sinTilt)) +
+        maxHorizRadius * cosTilt;
+      const minBack =
+        -Math.max(headToBottom * Math.max(0, sinTilt), headToTop * Math.max(0, -sinTilt)) -
+        maxHorizRadius * cosTilt;
+      const shadowCamDist = maxFwd + depthPad + Math.max(size.y * 0.8, 0.5);
+
+      keyLight.target.position.set(0, shadowTargetY, 0);
+      keyLight.position.set(
+        keyLightDir.x * shadowCamDist,
+        shadowTargetY + keyLightDir.y * shadowCamDist,
+        keyLightDir.z * shadowCamDist,
+      );
+      keyLight.target.updateMatrixWorld(true);
+      keyLight.updateMatrixWorld(true);
+
+      const isMobileLike =
+        (window.matchMedia?.('(pointer: coarse)').matches ?? false) ||
+        Math.min(window.innerWidth, window.innerHeight) < 768;
+      const shadowMapSize = isMobileLike ? 1024 : 2048;
+
+      const keyShadow = keyLight.shadow;
+      keyShadow.mapSize.set(shadowMapSize, shadowMapSize);
+      keyShadow.camera.left = -halfW;
+      keyShadow.camera.right = halfW;
+      keyShadow.camera.top = projTop;
+      keyShadow.camera.bottom = -projBottom;
+      keyShadow.camera.near = Math.max(0.01, shadowCamDist - maxFwd - depthPad);
+      keyShadow.camera.far = Math.max(
+        keyShadow.camera.near + 0.1,
+        shadowCamDist - minBack + depthPad,
+      );
+      keyShadow.camera.updateProjectionMatrix();
+      keyShadow.bias = -0.00035;
+      keyShadow.normalBias = clamp(size.y * 0.0055, 0.0025, 0.025);
+      keyShadow.radius = isMobileLike ? 3 : 5;
+      keyShadow.intensity = 0.42;
 
       const pivot = new THREE.Group();
       pivot.add(modelRoot);
@@ -768,9 +873,7 @@ if (!import.meta.env.DEV) {
         disposeSceneResources(THREE, modelRoot, [activeEnvRT.texture]);
         activeScene.environment = null;
         activeScene.clear();
-        for (const light of lights) {
-          light.dispose();
-        }
+        disposeLights();
         activeDiscGeo.dispose();
         activeDiscMat.dispose();
         activeRingGeo.dispose();
@@ -797,9 +900,7 @@ if (!import.meta.env.DEV) {
         scene.environment = null;
         scene.clear();
       }
-      for (const light of lights) {
-        light.dispose();
-      }
+      disposeLights();
       discGeo?.dispose();
       discMat?.dispose();
       ringGeo?.dispose();

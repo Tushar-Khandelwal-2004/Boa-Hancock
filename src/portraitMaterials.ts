@@ -6,32 +6,33 @@ const FACE_MATERIAL_NAME = 'Mat_Face_Ref';
 const NECK_MATERIAL_NAME = 'Mat_Skin';
 const EYE_CORNEA_MATERIAL_NAME = 'Mat_Eye_Cornea_Ref';
 
-// Unified subtle peach-velvet skin parameters shared by face and neck.
+// Balanced satin-velvet skin parameters shared by face and neck: natural warmth
+// while holding sculpted key/shadow separation.
 const SKIN_LOOK = {
-  sheen: 0.24,
-  sheenRoughness: 0.62,
-  sheenColorHex: 0xf6c3a4,
-  specularIntensity: 0.38,
-  specularColorHex: 0xfff1e6,
+  sheen: 0.16,
+  sheenRoughness: 0.66,
+  sheenColorHex: 0xf4cab8,
+  specularIntensity: 0.37,
+  specularColorHex: 0xfff4ea,
   ior: 1.4,
   clearcoat: 0,
   clearcoatRoughness: 1,
-  fallbackRoughness: 0.56,
-  envMapIntensity: 0.85,
+  fallbackRoughness: 0.57,
+  envMapIntensity: 0.64,
   anisotropy: 4,
 } as const;
 
-// Mat_Eye_Cornea_Ref already carries a baked catchlight; keep specular and IBL
-// subtle with softer roughness so a faint responsive highlight preserves the baked glint.
+// Mat_Eye_Cornea_Ref already carries a baked catchlight; lower cornea roughness (~0.19)
+// with stronger IBL and restrained direct specular adds a tasteful wet glint without doubling it.
 const EYE_CORNEA_LOOK = {
   sheen: 0,
   clearcoat: 0,
   clearcoatRoughness: 1,
-  specularIntensity: 0.22,
+  specularIntensity: 0.38,
   specularColorHex: 0xffffff,
   ior: 1.38,
-  envMapIntensity: 0.26,
-  fallbackRoughness: 0.34,
+  envMapIntensity: 1.15,
+  roughness: 0.19,
   anisotropy: 8,
 } as const;
 
@@ -114,9 +115,10 @@ export function applyPortraitMaterials(
       phys.needsUpdate = true;
     } else if (isEyeCornea) {
       phys.metalness = 0;
-      if (phys.roughnessMap === null) {
-        phys.roughness = EYE_CORNEA_LOOK.fallbackRoughness;
-      }
+      phys.roughness =
+        phys.roughnessMap === null
+          ? EYE_CORNEA_LOOK.roughness
+          : Math.min(phys.roughness, EYE_CORNEA_LOOK.roughness);
       phys.sheen = EYE_CORNEA_LOOK.sheen;
       phys.clearcoat = EYE_CORNEA_LOOK.clearcoat;
       phys.clearcoatRoughness = EYE_CORNEA_LOOK.clearcoatRoughness;
