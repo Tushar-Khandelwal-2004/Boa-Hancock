@@ -454,33 +454,33 @@ if (!import.meta.env.DEV) {
       // Sculpted studio lighting: balanced natural-warm key from viewer right with a single
       // controlled soft shadow, soft warm shadow fill and lifted chin bounce on viewer left,
       // moderate ambient wrap, and cool slate rims lifted for hair crown/edge separation.
-      const hemi = new THREE.HemisphereLight(0xe6ebf0, 0x7c5443, 0.38);
+      const hemi = new THREE.HemisphereLight(0xe8edf2, 0xa09e9c, 0.52);
       activeScene.add(hemi);
       lights.push(hemi);
 
       const keyLightDir = new THREE.Vector3(3.95, 2.55, 3.05).normalize();
-      const keyLight = new THREE.DirectionalLight(0xfff0df, 2.42);
+      const keyLight = new THREE.DirectionalLight(0xfff8f2, 2.06);
       keyLight.castShadow = true;
       activeScene.add(keyLight);
       activeScene.add(keyLight.target);
       lights.push(keyLight);
 
-      const fillLight = new THREE.DirectionalLight(0xe0c4b6, 0.38);
-      fillLight.position.set(-3.95, 0.95, 2.15);
+      const fillLight = new THREE.DirectionalLight(0xe4eaf0, 0.68);
+      fillLight.position.set(-3.55, 0.85, 2.75);
       activeScene.add(fillLight);
       lights.push(fillLight);
 
-      const bounceLight = new THREE.DirectionalLight(0xf4c8ae, 0.34);
+      const bounceLight = new THREE.DirectionalLight(0xe6e4e2, 0.54);
       bounceLight.position.set(-1.95, -2.25, 2.55);
       activeScene.add(bounceLight);
       lights.push(bounceLight);
 
-      const rimLight = new THREE.DirectionalLight(0xc8daec, 1.12);
+      const rimLight = new THREE.DirectionalLight(0xd4e2f0, 1.36);
       rimLight.position.set(-2.3, 2.65, -3.55);
       activeScene.add(rimLight);
       lights.push(rimLight);
 
-      const rimBackRight = new THREE.DirectionalLight(0xb2cfe2, 0.82);
+      const rimBackRight = new THREE.DirectionalLight(0xc2d8ea, 1.02);
       rimBackRight.position.set(2.65, 1.9, -3.25);
       activeScene.add(rimBackRight);
       lights.push(rimBackRight);
@@ -585,7 +585,7 @@ if (!import.meta.env.DEV) {
       keyShadow.bias = -0.00035;
       keyShadow.normalBias = clamp(size.y * 0.0055, 0.0025, 0.025);
       keyShadow.radius = isMobileLike ? 3 : 5;
-      keyShadow.intensity = 0.42;
+      keyShadow.intensity = 0.28;
 
       const pivot = new THREE.Group();
       pivot.add(modelRoot);
